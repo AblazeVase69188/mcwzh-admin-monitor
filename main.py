@@ -682,20 +682,10 @@ while True:
 
         encodedjsconfigvars = parse_data["parse"]["encodedjsconfigvars"]
         if encodedjsconfigvars == """{\"ScribuntoErrors\":{\"ff37505e\":true},\"ScribuntoErrors-ff37505e\":\"<p>脚本运行超时。</p><p>没有可用的进一步细节。</p>\"}""":
-            print("“箱子战利品（物品索引）”出现脚本运行超时，正在刷新中")
-
-            purge_response = session.post(WIKI_API_URL, data={
-                "action": "purge",
-                "format": "json",
-                "titles": "箱子战利品（物品索引）",
-                "formatversion": 2,
-            })
-            purge_response.raise_for_status()
-            purge_result = purge_response.json()
-            if purge_result["purge"][0]["purged"]:
-                print("“箱子战利品（物品索引）”刷新成功", end='\n\n')
-            else:
-                print("“箱子战利品（物品索引）”刷新失败", end='\n\n')
+            purge_url = "https://zh.minecraft.wiki/w/%E7%AE%B1%E5%AD%90%E6%88%98%E5%88%A9%E5%93%81%EF%BC%88%E7%89%A9%E5%93%81%E7%B4%A2%E5%BC%95%EF%BC%89?action=purge"
+            toast_notification("“箱子战利品（物品索引）”出现脚本运行超时，请手工刷新", "warn", url=purge_url)
+            print("“箱子战利品（物品索引）”出现脚本运行超时，请手工刷新")
+            print(f"{purge_url}", end='\n\n')
 
         else:
             print("“箱子战利品（物品索引）”未出现异常", end='\n\n')
