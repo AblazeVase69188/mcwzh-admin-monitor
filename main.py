@@ -394,7 +394,7 @@ def format_user(user):  # 拥有巡查豁免权限的用户名标记为绿色，
 
 
 # 加载配置
-with open(CONFIG_FILE, "r") as config_file:
+with open(CONFIG_FILE, "r", encoding="utf-8") as config_file:
     config = json.load(config_file)
     user_agent = config["user_agent"]
     username = config["username"]
@@ -412,9 +412,6 @@ with open(CONFIG_FILE, "r") as config_file:
 # 如果选择不发送弹窗通知，那么也不会播放音效
 if not sendtoast:
     doplaysound = False
-
-# 检查箱子战利品（物品索引）的时间硬编码为一个小时
-purge_loop_count = 3599//interval+1
 
 # 检查指定的语言是否存在
 lang_list = ['de', 'en', 'es', 'fr', 'it', 'ja', 'ko', 'lzh', 'nl', 'pt', 'ru', 'th', 'uk', 'zh', 'meta']
@@ -536,8 +533,6 @@ last_rcid = initial_data["query"]["recentchanges"][0]["rcid"]
 last_afl_timestamp = initial_data["query"]["abuselog"][0]["timestamp"]
 last_afl_id = initial_data["query"]["abuselog"][0]["id"]
 
-loop_count = 0
-
 print("启动成功", end='\n\n')
 
 time.sleep(interval)
@@ -590,6 +585,7 @@ while True:
             if len(items) == 1:
                 merged_afl_items.append(items[0])
             else:
+                # 若有revid，代表这个编辑成功做出，那么其对应的滥用日志项一定都有相同的revid，因此不合并revid
                 filters = [item["filter"] for item in items]
                 results = [item["result"] for item in items]
 
@@ -635,19 +631,20 @@ while True:
                 can_merge = True
             # 对createaccount操作的特判
             elif item.get('action') == 'createaccount':
-                # 有对应最近更改项：为用户创建日志、用户名一致、（不能保证）时间戳一致
+                # 有对应最近更改项：为用户创建日志、用户名一致
                 if (merged[i - 1].get('logtype') == "newusers"
-                        and merged[i - 1]['user'] == item['user']
-                        and merged[i - 1]['timestamp'] == item['timestamp']):
+                        and merged[i - 1]['user'] == item['user']):
                     can_merge = True
             # 对upload和stashupload操作的特判
             elif item.get('action') in ['upload', 'stashupload']:
-                # 有对应最近更改项：为上传日志、文件名一致、用户名一致、（不能保证）时间戳一致
+                # 有对应最近更改项：为上传日志、文件名一致、用户名一致
                 if (merged[i - 1].get('logtype') == "upload"
                         and merged[i - 1]['title'] == item['title']
-                        and merged[i - 1]['user'] == item['user']
-                        and merged[i - 1]['timestamp'] == item['timestamp']):
+                        and merged[i - 1]['user'] == item['user']):
                     can_merge = True
+            # 对滥用过滤器操作的特判（placeholder，必要性不大）
+            elif item.get('user') == '滥用过滤器':
+                pass
 
             if can_merge:
                 merged[i - 1] = {**merged[i - 1], **item}
@@ -666,30 +663,3 @@ while True:
     loop_time = time.monotonic() - loop_start_time
     if loop_time < interval:
         time.sleep(interval - loop_time)
-
-    if loop_count == 0 and lang == 'zh':
-        # 箱子战利品（物品索引），长期存在可以刷新移除的脚本超时错误
-        print("正在检查“箱子战利品（物品索引）”是否存在脚本运行超时")
-        parse_response = session.get(WIKI_API_URL, params={
-            "action": "parse",
-            "format": "json",
-            "page": "箱子战利品（物品索引）",
-            "prop": "encodedjsconfigvars",
-            "formatversion": 2,
-        })
-        parse_response.raise_for_status()
-        parse_data = parse_response.json()
-
-        encodedjsconfigvars = parse_data["parse"]["encodedjsconfigvars"]
-        if encodedjsconfigvars == """{\"ScribuntoErrors\":{\"ff37505e\":true},\"ScribuntoErrors-ff37505e\":\"<p>脚本运行超时。</p><p>没有可用的进一步细节。</p>\"}""":
-            purge_url = "https://zh.minecraft.wiki/w/%E7%AE%B1%E5%AD%90%E6%88%98%E5%88%A9%E5%93%81%EF%BC%88%E7%89%A9%E5%93%81%E7%B4%A2%E5%BC%95%EF%BC%89?action=purge"
-            toast_notification("“箱子战利品（物品索引）”出现脚本运行超时，请手工刷新", "warn", url=purge_url)
-            print("“箱子战利品（物品索引）”出现脚本运行超时，请手工刷新")
-            print(f"{purge_url}", end='\n\n')
-
-        else:
-            print("“箱子战利品（物品索引）”未出现异常", end='\n\n')
-
-    loop_count += 1
-    if loop_count == purge_loop_count:
-        loop_count = 0
