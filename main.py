@@ -572,36 +572,37 @@ while True:
         last_afl_id = new_afl_items[-1]['id']
 
         # 合并单次操作产生的多个滥用日志项
-        merged_afl_items = []
-        # 仅检测用户、页面标题、时间戳是否一致
-        groups = {}
-        for afl_item in new_afl_items:
-            key = (afl_item["user"], afl_item["title"], afl_item["timestamp"])
-            if key not in groups:
-                groups[key] = []
-            groups[key].append(afl_item)
+        if len(new_afl_items) > 1:
+            merged_afl_items = []
+            # 仅检测用户、页面标题、时间戳是否一致
+            groups = {}
+            for afl_item in new_afl_items:
+                key = (afl_item["user"], afl_item["title"], afl_item["timestamp"])
+                if key not in groups:
+                    groups[key] = []
+                groups[key].append(afl_item)
 
-        for key, items in groups.items():
-            if len(items) == 1:
-                merged_afl_items.append(items[0])
-            else:
-                # 若有revid，代表这个编辑成功做出，那么其对应的滥用日志项一定都有相同的revid，因此不合并revid
-                filters = [item["filter"] for item in items]
-                results = [item["result"] for item in items]
+            for key, items in groups.items():
+                if len(items) == 1:
+                    merged_afl_items.append(items[0])
+                else:
+                    # 若有revid，代表这个编辑成功做出，那么其对应的滥用日志项一定都有相同的revid，因此不合并revid
+                    filters = [item["filter"] for item in items]
+                    results = [item["result"] for item in items]
 
-                selected_result = ",".join(results)
-                for result in AF_RESULT_ORDER_MAP:
-                    if result in results:
-                        selected_result = result
-                        break
+                    selected_result = ",".join(results)
+                    for result in AF_RESULT_ORDER_MAP:
+                        if result in results:
+                            selected_result = result
+                            break
 
-                # 包含全部过滤器名称和最高级别的操作名称
-                merged_item = items[0].copy()
-                merged_item["filter"] = "、".join(filters)
-                merged_item["result"] = selected_result
-                merged_afl_items.append(merged_item)
+                    # 包含全部过滤器名称和最高级别的操作名称
+                    merged_item = items[0].copy()
+                    merged_item["filter"] = "、".join(filters)
+                    merged_item["result"] = selected_result
+                    merged_afl_items.append(merged_item)
 
-        new_afl_items = merged_afl_items
+            new_afl_items = merged_afl_items
 
     # 输出内容
     if is_new_rc == 1 and is_new_afl == 0:  # 仅最近更改
@@ -620,34 +621,50 @@ while True:
         for afl_item in new_afl_items:
             merged.append(afl_item)
 
+        # 按时间戳排序，确保最终输出按时间顺序显示
         merged.sort(key=lambda x: x['timestamp'])
 
-        i = 1  # 第一项一定是最近更改，或者是没有对应最近更改的滥用日志
+        i = 0
         while i < len(merged):  # 合并有对应最近更改的滥用日志至对应的最近更改项
             item = merged[i]
-            can_merge = False
-            # 如果是滥用日志项且有revid（表示有对应的最近更改）
-            if 'revid' in item and 'type' not in item:
-                can_merge = True
-            # 对createaccount操作的特判
-            elif item.get('action') == 'createaccount':
-                # 有对应最近更改项：为用户创建日志、用户名一致
-                if (merged[i - 1].get('logtype') == "newusers"
-                        and merged[i - 1]['user'] == item['user']):
-                    can_merge = True
-            # 对upload和stashupload操作的特判
-            elif item.get('action') in ['upload', 'stashupload']:
-                # 有对应最近更改项：为上传日志、文件名一致、用户名一致
-                if (merged[i - 1].get('logtype') == "upload"
-                        and merged[i - 1]['title'] == item['title']
-                        and merged[i - 1]['user'] == item['user']):
-                    can_merge = True
-            # 对滥用过滤器操作的特判（placeholder，必要性不大）
-            elif item.get('user') == '滥用过滤器':
-                pass
+            merge_target_index = -1
+            
+            # 如果是滥用日志项，向前搜索对应的最近更改项
+            if 'type' not in item:
+                # 如果有revid（表示有对应的最近更改）
+                if 'revid' in item:
+                    for j in range(i - 1, -1, -1):
+                        # revid一致
+                        if (merged[j].get('type') is not None 
+                            and merged[j].get('revid') == item['revid']):
+                            merge_target_index = j
+                            break
+                
+                # 对createaccount操作的特判
+                elif item.get('action') == 'createaccount':
+                    for j in range(i - 1, -1, -1):
+                        # 为用户创建日志、用户名一致
+                        if (merged[j].get('logtype') == "newusers"
+                                and merged[j]['user'] == item['user']):
+                            merge_target_index = j
+                            break
+                
+                # 对upload和stashupload操作的特判
+                elif item.get('action') in ['upload', 'stashupload']:
+                    for j in range(i - 1, -1, -1):
+                        # 为上传日志、文件名一致、用户名一致
+                        if (merged[j].get('logtype') == "upload"
+                                and merged[j]['title'] == item['title']
+                                and merged[j]['user'] == item['user']):
+                            merge_target_index = j
+                            break
+                
+                # 对滥用过滤器操作的特判（placeholder，必要性不大）
+                elif item.get('user') == '滥用过滤器':
+                    pass
 
-            if can_merge:
-                merged[i - 1] = {**merged[i - 1], **item}
+            if merge_target_index != -1:
+                merged[merge_target_index] = {**merged[merge_target_index], **item}
                 # 移除已被合并的滥用日志项
                 merged.pop(i)
             else:
