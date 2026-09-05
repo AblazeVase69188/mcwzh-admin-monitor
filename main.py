@@ -6,7 +6,7 @@ from datetime import datetime
 import requests
 from playsound3 import playsound
 from playsound3.playsound3 import PlaysoundException
-from winotify import Notification
+from win11toast import notify
 
 CONFIG_FILE = "config.json"
 SPECIAL_USERS_FILE = "Autopatrolled_user.json"
@@ -200,7 +200,7 @@ def call_api(params):  # 从Mediawiki API获取数据
             response.raise_for_status()
             return response.json()
         except requests.exceptions.RequestException:
-            # 获取数据失败后只重试一次
+            # 重试
             tries += 1
             if tries > max_retries:
                 break
@@ -232,14 +232,10 @@ def toast_notification(msg_str, sound_type, add_button=True, url=""):  # 播放�
         except PlaysoundException:
             pass
 
-    toast = Notification(
-        app_id="Minecraft Wiki Admin Monitor",
-        title="",
-        msg=msg_str
-    )
     if add_button:
-        toast.add_actions(label="查看详情", launch=url)
-    toast.show()
+        notify('Minecraft Wiki Admin Monitor', msg_str, button={'activationType': 'protocol', 'arguments': url, 'content': '查看详情'}, audio='None')
+    else:
+        notify('Minecraft Wiki Admin Monitor', msg_str, audio='None')
 
 
 def print_rc(item):  # 打印最近更改内容
@@ -645,7 +641,9 @@ while True:
                     for j in range(i - 1, -1, -1):
                         # 为用户创建日志、用户名一致
                         if (merged[j].get('logtype') == "newusers"
-                                and merged[j]['user'] == item['user']):
+                                and merged[j]['user'] == item['user']
+                                # and merged[j]['timestamp'] == item['timestamp']
+                                ):
                             merge_target_index = j
                             break
                 
@@ -655,7 +653,9 @@ while True:
                         # 为上传日志、文件名一致、用户名一致
                         if (merged[j].get('logtype') == "upload"
                                 and merged[j]['title'] == item['title']
-                                and merged[j]['user'] == item['user']):
+                                and merged[j]['user'] == item['user']
+                                # and merged[j]['timestamp'] == item['timestamp']
+                                ):
                             merge_target_index = j
                             break
                 
