@@ -238,7 +238,58 @@ def toast_notification(msg_str, sound_type, add_button=True, url=""):  # 播放�
         notify('Minecraft Wiki Admin Monitor', msg_str, audio='None')
 
 
+def print_hidden(item):  # 输出被删除了可见性的条目：套用正常格式，缺什么就在原位写占位符
+    timestamp = adjust_timestamp(item["timestamp"])
+    logtype = item.get("logtype")
+    logaction = item.get("logaction")
+    target = item.get("target")
+    # 摘要里可能带换行，压成一行，避免把输出拆散
+    comment = item.get("comment")
+    if comment is not None:
+        comment = " ".join(comment.split())
+
+    # 时间戳是条目本身的发生时间，不是删除可见性的时间——后者不在条目里，查不到
+    user_str = format_user(item["user"]) if item.get("user") else "（用户名已移除）"
+    # suppressed 为真表示监督删除，否则是管理员按普通删除处理的
+    flag = "监督删除" if item.get("suppressed") else "管理员删除"
+
+    if logtype or not item.get("revid"):
+        if logtype:
+            type_str = f"（{Colors.MAGENTA}{LOG_TYPE_MAP.get(logtype, f'{logtype}日志')}{Colors.RESET}）"
+        else:
+            type_str = "（日志详情已移除）"
+        if target and logaction:
+            action_str = LOG_ACTION_MAP.get(logaction, logaction)
+            body = (f"{user_str}对{Colors.BLUE}{target}{Colors.RESET}"
+                    f"执行了{Colors.MAGENTA}{action_str}{Colors.RESET}操作")
+        elif logtype:
+            body = f"{user_str}（日志详情已移除）"
+        else:
+            # 类型本身都不知道时，前缀已经写了「日志详情已移除」，这里不再重复
+            body = user_str
+        text = f"{type_str}{Colors.CYAN}{timestamp}{Colors.RESET}，{body}"
+    else:
+        # 被隐藏的修订：没有日志类型，套用编辑的句式
+        page_str = f"{Colors.BLUE}{target}{Colors.RESET}上的" if target else ""
+        text = (f"（{Colors.MAGENTA}修订已隐藏{Colors.RESET}）{Colors.CYAN}{timestamp}{Colors.RESET}，"
+                f"{page_str}修订 {Colors.YELLOW}{item['revid']}{Colors.RESET}")
+
+    # 摘要被移除时只留占位符，不写「，摘要为」
+    if comment is None:
+        text += "（编辑摘要已移除）"
+    else:
+        text += f"，摘要为{Colors.CYAN}{adjust_comment(comment)}{Colors.RESET}"
+    text += f"。（{flag}）"
+
+    print(text)
+
+
 def print_rc(item):  # 打印最近更改内容
+    # 被监督隐藏的条目单独输出：它缺 title、logtype 等字段，走不了下面的正常流程
+    if item.get("type") == "hidden":
+        print_hidden(item)
+        return
+
     console_str = ""
     toast_str = ""
     type = item['type']
@@ -545,8 +596,18 @@ def shift_timestamp(timestamp, seconds):  # 把 ISO 时间戳前后移动若干�
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def timestamp_to_epoch(timestamp):  # 转成秒数，方便比较时间差
-    return datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ").timestamp()
+def hidden_item(item, logtype=None, logaction=None):  # 把字段不全的条目压成可输出的精简结构
+    return {
+        "type": "hidden",
+        "timestamp": item["timestamp"],
+        "revid": item.get("revid") or 0,
+        "user": item.get("user"),          # 被 userhidden 时没有
+        "comment": item.get("comment"),    # 被 commenthidden 时没有
+        "target": item.get("title"),       # 被 actionhidden 时没有
+        "logtype": logtype,
+        "logaction": logaction,
+        "suppressed": bool(item.get("suppressed")),  # 真 = 监督删除，假 = 管理员普通删除
+    }
 
 
 def call_api_paged(params):  # 按 continue 分页取全，返回 {列表名: [条目]}
@@ -663,6 +724,14 @@ def poll_recent_changes(state):  # 最近更改方式：取新的最近更改和
         state["aflid"] = new_afl_items[-1]["id"]
         state["afl_ts"] = new_afl_items[-1]["timestamp"]
 
+    # 被监督隐藏的条目字段不全，换成精简结构后照常输出，位置保持在原来的顺序
+    # （进度已经在上面更新过，不会因为它卡住而不前进）
+    new_rc_items = [
+        item if ("title" in item and "user" in item)
+        else hidden_item(item, item.get("logtype"), item.get("logaction"))
+        for item in new_rc_items
+    ]
+
     return new_rc_items, new_afl_items
 
 
@@ -675,7 +744,7 @@ def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志�
         "format": "json",
         "formatversion": 2,
         "list": "allrevisions|logevents|abuselog|recentchanges",
-        "arvprop": "ids|timestamp|user|userid|comment|size|flags|tags",
+        "arvprop": "ids|timestamp|user|userid|comment|size|flags",
         "arvdir": "older",
         "arvend": shift_timestamp(state["rev_ts"], -TIMESTAMP_OVERLAP),
         "arvlimit": "max",
@@ -720,7 +789,6 @@ def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志�
                 "timestamp": revision["timestamp"],
                 "comment": revision.get("comment", ""),
                 "size": revision.get("size", 0),
-                "tags": revision.get("tags", []),
                 "title": group["title"],
                 "ns": group["ns"],
                 "pageid": group.get("pageid", 0),
@@ -747,6 +815,28 @@ def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志�
         state["aflid"] = new_afl_items[-1]["id"]
         state["afl_ts"] = new_afl_items[-1]["timestamp"]
 
+    # 被监督隐藏的条目字段不全（缺 title / user / logparams 等），挑出来单独输出，
+    # 能拿到的只有时间戳，有时还有执行者和摘要；日志类型在修订+日志方式下也能拿到
+    # （进度已经在上面更新过，不会因为它卡住而不前进）
+    hidden_items = []
+    kept_revisions = []
+    for item in new_revisions:
+        if "user" in item:
+            kept_revisions.append(item)
+        else:
+            hidden_items.append(hidden_item(item))
+    new_revisions = kept_revisions
+
+    kept_logs = []
+    for item in new_logs:
+        if "title" in item and "user" in item:
+            kept_logs.append(item)
+        elif (item.get("type"), item.get("action")) in LOG_ACTIONS_NOT_IN_RC:
+            continue  # 这类日志本来就不进最近更改，隐藏与否都不显示
+        else:
+            hidden_items.append(hidden_item(item, item.get("type"), item.get("action")))
+    new_logs = kept_logs
+
     # 机器人编辑不在监视范围内（对应最近更改的 rcshow=!bot）
     new_revisions = [item for item in new_revisions if item["user"] not in bot_users]
     new_logs = [item for item in new_logs if item["user"] not in bot_users]
@@ -758,25 +848,28 @@ def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志�
     # 日志会附带产生一条内容未变的修订，这条修订由日志代表，不再单独输出
     claimed_revids = {item["revid"] for item in reported_logs if item.get("revid")}
 
-    # 保留重定向的移动会在旧标题上自动建立重定向，最近更改里不显示，这里也跳过
-    moved_from = [
-        (item["user"], item["title"], timestamp_to_epoch(item["timestamp"]))
-        for item in reported_logs
-        if item["type"] == "move" and item["action"] == "move"
-        and not item.get("params", {}).get("suppressredirect")
-    ]
+    # 保留重定向的移动（含覆盖重定向）会在旧标题上自动建立一条重定向。
+    # 这条重定向的 revid 紧跟在移动产生的空修订之后，实测 263 例无一例外；
+    # 而 mw-new-redirect 标签并不可靠（2026 年 11 月有 80 条移动重定向没有这个标签），所以不能用标签判。
+    # 只靠 revid 相邻会误伤「抑制了重定向、随后又在该标题新建页面」的情况（11 月有 4 例），
+    # 因此必须同时校验旧标题和用户。
+    redirect_after_move = {}
+    for item in reported_logs:
+        if item["type"] != "move" or item["action"] not in ("move", "move_redir"):
+            continue
+        if not item.get("revid") or item.get("params", {}).get("suppressredirect"):
+            continue
+        redirect_after_move[item["revid"] + 1] = item
 
     new_rc_items = []
     for revision in new_revisions:
         if revision["revid"] in claimed_revids:
             continue
 
-        if "mw-new-redirect" in revision["tags"] and revision["parentid"] == 0:
-            moment = timestamp_to_epoch(revision["timestamp"])
-            if any(user == revision["user"] and title == revision["title"]
-                   and abs(moment - moved_at) <= 2
-                   for user, title, moved_at in moved_from):
-                continue
+        moved = redirect_after_move.get(revision["revid"])
+        if (moved is not None and revision["parentid"] == 0
+                and revision["title"] == moved["title"] and revision["user"] == moved["user"]):
+            continue
 
         # 新建页面在最近更改里 oldlen 就是 0，这一条不需要依赖最近更改；其余从查询表里取
         oldlen = 0 if revision["parentid"] == 0 else rc_oldlen_by_revid.get(revision["revid"])
@@ -817,6 +910,9 @@ def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志�
         if rcid:
             log_item["rcid"] = rcid
         new_rc_items.append(log_item)
+
+    # 被监督隐藏的条目也参与排序，让它们出现在原本的时间位置上
+    new_rc_items.extend(hidden_items)
 
     # 修订和日志分别按各自顺序取回，这里统一按时间排序
     new_rc_items.sort(key=lambda item: item["timestamp"])
