@@ -8,6 +8,8 @@ The program automatically gets new content in RecentChanges and AbuseLogs of the
 ## 用途
 每过一段时间尝试获取一次中文或文言Minecraft Wiki最近更改和滥用日志的变化情况，新更改内容在Windows终端输出。如果是无巡查豁免权限的用户产生的，或是监视中文Wiki时触发了70号过滤器“标记删除请求”或94号过滤器“草稿发布请求”，还会产生通知弹窗并播放音效。
 
+程序支持两种监视方式，见下面的「监视方式」一节。
+
 程序会将单次操作产生的多个滥用日志项合并输出。程序会将对应的最近更改和滥用日志合并输出。
 
 ## 运作方式
@@ -17,11 +19,20 @@ The program automatically gets new content in RecentChanges and AbuseLogs of the
 
 有时候，执行成功的操作同时也会触发滥用过滤器。这样，API返回的滥用日志结果中会有`revid`字段，和其对应的最近更改项的`revid`一致。程序会将这两项合并为特殊的最近更改项，并在输出函数中检测，若满足条件则增加一条触发了滥用过滤器的备注。
 
+## 监视方式
+由配置中的`source`决定，有两种：
+
+* `rc`（默认）：监视[[Special:最近更改]]，即从`list=recentchanges`获取数据。这是最常规的方式，输出和最近更改页一致，有字节变化，也有上传文件的特殊巡查链接。
+* `allrevisions`：从`list=allrevisions`获取新修订、从`list=logevents`获取新日志。最近更改有时会丢失内容（实测2026年11月有78条移动日志没进入最近更改）。这种方式直接读修订表和日志表，不会漏，但有两个代价：拿不到上一版的大小，所以只显示当前字节数；拿不到`rcid`，所以没有特殊巡查链接。
+
+`allrevisions`方式会跳过最近更改本来就不显示的几类日志：巡查日志、页面创建日志、感谢日志、自动创建账号日志。日志产生的“内容未变”的修订（移动、上传、保护等）以及移动时自动建立的重定向也不会重复输出，因此两种方式的输出基本一致。
+
 ## 使用方法
 程序需要同目录存在`config.json`才能正常运作：
 * 请自行按[MediaWiki文档要求](https://www.mediawiki.org/wiki/API:Etiquette#The_User-Agent_header)填写用户代理`user_agent`。
 * 在[[Special:机器人密码]]创建一个机器人并获得密码，然后填入`username`和`password`。（也可以使用现有的）
 * 填写`lang`字段以指定监视哪个wiki，支持`zh`和`lzh`。
+* `source`控制监视方式，`rc`为监视最近更改，`allrevisions`为监视修订和日志，详见上面的「监视方式」。此为选填项，默认为`rc`。
 * 请根据自身需求设定发送API请求的间隔`interval`。
 * `sendtoast`控制是否会产生通知弹窗。
 * `playsound`控制是否会在产生通知弹窗的同时播放音效。如果`sendtoast`设为`false`那么这一项也会自动设为`false`。

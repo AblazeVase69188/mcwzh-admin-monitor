@@ -1,7 +1,7 @@
 import json
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import requests
 from playsound3 import playsound
@@ -245,7 +245,6 @@ def print_rc(item):  # 打印最近更改内容
     title = item['title']
     revid = item['revid']
     user = item['user']
-    len_diff = adjust_length_diff(item['newlen'], item['oldlen'])
     timestamp = adjust_timestamp(item['timestamp'])
     comment = adjust_comment(item['comment'])
 
@@ -281,9 +280,9 @@ def print_rc(item):  # 打印最近更改内容
             else:
                 toast_str += f"（{logtype_str}）{user}对{title}执行了{logaction_str}操作，摘要为{comment}。"
         elif type == 'edit':
-            toast_str += f"{user}在{title}做出编辑，字节更改为{len_diff}，摘要为{comment}。"
+            toast_str += f"{user}在{title}做出编辑，{length_clause(item['newlen'], item.get('oldlen'))}，摘要为{comment}。"
         elif type == 'new':
-            toast_str += f"{user}创建{title}，字节更改为{len_diff}，摘要为{comment}。"
+            toast_str += f"{user}创建{title}，{length_clause(item['newlen'], item.get('oldlen'))}，摘要为{comment}。"
         if 'id' in item:
             toast_str += f"\n此操作触发了过滤器：{filter}。"
 
@@ -317,13 +316,13 @@ def print_rc(item):  # 打印最近更改内容
         console_str += (f"{Colors.CYAN}{timestamp}{Colors.RESET}，"
                         f"{console_user_str}"
                         f"在{Colors.BLUE}{title}{Colors.RESET}做出编辑，"
-                        f"字节更改为{Colors.MAGENTA}{len_diff}{Colors.RESET}，"
+                        f"{length_clause(item['newlen'], item.get('oldlen'), colored=True)}，"
                         f"摘要为{Colors.CYAN}{comment}{Colors.RESET}。\n")
     elif type == 'new':
         console_str += (f"{Colors.CYAN}{timestamp}{Colors.RESET}，"
                         f"{console_user_str}"
                         f"创建{Colors.BLUE}{title}{Colors.RESET}，"
-                        f"字节更改为{Colors.MAGENTA}{len_diff}{Colors.RESET}，"
+                        f"{length_clause(item['newlen'], item.get('oldlen'), colored=True)}，"
                         f"摘要为{Colors.CYAN}{comment}{Colors.RESET}。\n")
     if 'id' in item:
         console_str += (f"此操作触发了过滤器。"
@@ -331,7 +330,8 @@ def print_rc(item):  # 打印最近更改内容
                         f"过滤器描述：{Colors.CYAN}{filter}{Colors.RESET}。\n")
     console_str += f"{Colors.YELLOW}{url}{Colors.RESET}\n"
     # 无巡查豁免权限的用户上传单个文件的多个版本时，需要此种特殊巡查方式
-    if type == 'log' and logtype == 'upload' and user not in special_users:
+    # rcid 只有监视最近更改时才拿得到，监视修订和日志时没有这个链接
+    if type == 'log' and logtype == 'upload' and user not in special_users and 'rcid' in item:
         console_str += f"特殊巡查：{Colors.YELLOW}{WIKI_BASE_URL}?curid={item['pageid']}&action=markpatrolled&rcid={item['rcid']}{Colors.RESET}\n"
 
     print(console_str)
@@ -382,6 +382,13 @@ def adjust_length_diff(newlen, oldlen):  # 字节数变化输出和MediaWiki一�
     return f"+{diff}" if diff > 0 else diff
 
 
+def length_clause(newlen, oldlen, colored=False):  # 字节变化描述，旧字节数未知时只给出当前字节数
+    if oldlen is None:
+        return f"现为{Colors.MAGENTA}{newlen}字节{Colors.RESET}" if colored else f"现为{newlen}字节"
+    diff = adjust_length_diff(newlen, oldlen)
+    return f"字节更改为{Colors.MAGENTA}{diff}{Colors.RESET}" if colored else f"字节更改为{diff}"
+
+
 def format_user(user):  # 拥有巡查豁免权限的用户名标记为绿色，而不是蓝色
     if user in special_users:
         return f"{Colors.GREEN}{user}{Colors.RESET}"
@@ -404,6 +411,14 @@ with open(CONFIG_FILE, "r", encoding="utf-8") as config_file:
     RC_SOUND_FILE = config["RC_SOUND_FILE"]
     AFL_SOUND_FILE = config["AFL_SOUND_FILE"]
     WARN_SOUND_FILE = config["WARN_SOUND_FILE"]
+    source = config.get("source", "rc")
+
+# 监视方式：rc = 最近更改（常规）；allrevisions = 修订 + 日志（更稳，但没有字节差值和特殊巡查链接）
+if source not in ("rc", "allrevisions"):
+    toast_notification("配置中的监视方式无效！", "warn", False)
+    print(f'{Colors.RED}配置中的监视方式（source）无效，只能是 "rc" 或 "allrevisions"！{Colors.RESET}')
+    input("按回车键退出")
+    sys.exit(1)
 
 # 如果选择不发送弹窗通知，那么也不会播放音效
 if not sendtoast:
@@ -434,6 +449,7 @@ print("配置预览：")
 print(f"用户代理：{Colors.CYAN}{user_agent}{Colors.RESET}")
 print(f"使用的机器人密码名称：{Colors.CYAN}{username}{Colors.RESET}")
 print(f"监视的Wiki：{Colors.CYAN}{lang}{Colors.RESET}")
+print(f"监视方式：{Colors.CYAN}{'最近更改' if source == 'rc' else '修订 + 日志'}{Colors.RESET}")
 print(f"更新间隔：{Colors.CYAN}{interval}秒{Colors.RESET}")
 print(f"发送弹窗通知：{Colors.CYAN}{"是" if sendtoast else "否"}{Colors.RESET}")
 print(f"发送弹窗通知时播放声音：{Colors.CYAN}{"是" if sendtoast else "否"}{Colors.RESET}")
@@ -499,35 +515,290 @@ else:
     input("按回车键退出")
     sys.exit(1)
 
-# 基础查询参数
-query_params = {
-    "action": "query",
-    "format": "json",
-    "list": "recentchanges|abuselog",
-    "formatversion": 2,
-    "rcprop": "title|timestamp|ids|comment|user|loginfo|sizes",
-    "rcshow": "!bot",
-    "rclimit": "max",
-    "rctype": "edit|new|log",
-    "afllimit": "max",
-    "aflprop": "ids|user|title|action|result|timestamp|revid|filter",
+# ==================== 数据源 ====================
+
+# 这几种日志不会进入最近更改，监视修订和日志时直接跳过
+# create 日志对应的新建页面由修订本身表示，newusers/autocreate 是自动创建的账号
+LOG_ACTIONS_NOT_IN_RC = {
+    ("patrol", "patrol"),
+    ("patrol", "autopatrol"),
+    ("create", "create"),
+    ("thanks", "thank"),
+    ("newusers", "autocreate"),
 }
 
-# 准备初始数据
-initial_params = query_params.copy()
-initial_params.update({
-    "rcprop": "timestamp|ids",
-    "rclimit": 1,
-    "afllimit": 1,
-    "aflprop": "ids|timestamp"
-})
+# 按时间戳取数据时向前回退的秒数：时间戳只精确到秒，回退一点可以避免同秒的条目被漏掉
+TIMESTAMP_OVERLAP = 1
 
-initial_data = call_api(initial_params)
+# 机器人名单的刷新间隔（秒）
+BOT_USERS_REFRESH_INTERVAL = 1800
 
-last_rc_timestamp = initial_data["query"]["recentchanges"][0]["timestamp"]
-last_rcid = initial_data["query"]["recentchanges"][0]["rcid"]
-last_afl_timestamp = initial_data["query"]["abuselog"][0]["timestamp"]
-last_afl_id = initial_data["query"]["abuselog"][0]["id"]
+# 单次轮询最多翻多少页，避免参数写错时无限翻页
+MAX_PAGES = 200
+
+bot_users = set()
+bot_users_time = 0.0
+
+
+def shift_timestamp(timestamp, seconds):  # 把 ISO 时间戳前后移动若干秒
+    moment = datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ") + timedelta(seconds=seconds)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def timestamp_to_epoch(timestamp):  # 转成秒数，方便比较时间差
+    return datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ").timestamp()
+
+
+def call_api_paged(params):  # 按 continue 分页取全，返回 {列表名: [条目]}
+    collected = {}
+    continue_params = {}
+    pages = 0
+    while True:
+        request_params = dict(params)
+        request_params.update(continue_params)
+        data = call_api(request_params)
+        for key, value in data.get("query", {}).items():
+            if isinstance(value, list):
+                collected.setdefault(key, []).extend(value)
+        if "continue" not in data:
+            return collected
+        continue_params = data["continue"]
+        pages += 1
+        if pages >= MAX_PAGES:
+            print(f"{Colors.RED}单次请求的分页数量过多，已停止翻页。{Colors.RESET}")
+            return collected
+
+
+def fetch_bot_users():  # 刷新机器人名单
+    global bot_users, bot_users_time
+    pages = call_api_paged({
+        "action": "query",
+        "format": "json",
+        "formatversion": 2,
+        "list": "allusers",
+        "augroup": "bot",
+        "aulimit": "max",
+    })
+    bot_users = {user["name"] for user in pages.get("allusers", [])}
+    bot_users_time = time.monotonic()
+
+
+def initial_state():  # 记录当前进度，作为第一次比较的基准
+    if source == "rc":
+        data = call_api({
+            "action": "query",
+            "format": "json",
+            "formatversion": 2,
+            "list": "recentchanges|abuselog",
+            "rcprop": "timestamp|ids",
+            "rclimit": 1,
+            "rcshow": "!bot",
+            "rctype": "edit|new|log",
+            "afllimit": 1,
+            "aflprop": "ids|timestamp",
+        })
+        newest_rc = data["query"]["recentchanges"][0]
+        newest_afl = data["query"]["abuselog"][0]
+        return {
+            "rcid": newest_rc["rcid"],
+            "rc_ts": newest_rc["timestamp"],
+            "aflid": newest_afl["id"],
+            "afl_ts": newest_afl["timestamp"],
+        }
+
+    data = call_api({
+        "action": "query",
+        "format": "json",
+        "formatversion": 2,
+        "list": "allrevisions|logevents|abuselog",
+        "arvprop": "ids|timestamp",
+        "arvlimit": 1,
+        "arvdir": "older",
+        "leprop": "ids|timestamp",
+        "lelimit": 1,
+        "afllimit": 1,
+        "aflprop": "ids|timestamp",
+    })
+    newest_rev = data["query"]["allrevisions"][0]["revisions"][0]
+    newest_log = data["query"]["logevents"][0]
+    newest_afl = data["query"]["abuselog"][0]
+    return {
+        "revid": newest_rev["revid"],
+        "rev_ts": newest_rev["timestamp"],
+        "logid": newest_log["logid"],
+        "log_ts": newest_log["timestamp"],
+        "aflid": newest_afl["id"],
+        "afl_ts": newest_afl["timestamp"],
+    }
+
+
+def poll_recent_changes(state):  # 最近更改方式：取新的最近更改和滥用日志
+    params = {
+        "action": "query",
+        "format": "json",
+        "formatversion": 2,
+        "list": "recentchanges|abuselog",
+        "rcprop": "title|timestamp|ids|comment|user|loginfo|sizes",
+        "rcshow": "!bot",
+        "rctype": "edit|new|log",
+        "rclimit": "max",
+        "afllimit": "max",
+        "aflprop": "ids|user|title|action|result|timestamp|revid|filter",
+        "rcend": state["rc_ts"],
+        "aflend": state["afl_ts"],
+    }
+    pages = call_api_paged(params)
+
+    # API默认返回的顺序是新的在前，旧的在后，所以需要反转
+    new_rc_items = [item for item in reversed(pages.get("recentchanges", []))
+                    if item["rcid"] > state["rcid"]]
+    new_afl_items = [item for item in reversed(pages.get("abuselog", []))
+                     if item["id"] > state["aflid"]]
+
+    if new_rc_items:
+        state["rcid"] = new_rc_items[-1]["rcid"]
+        state["rc_ts"] = new_rc_items[-1]["timestamp"]
+
+    if new_afl_items:
+        state["aflid"] = new_afl_items[-1]["id"]
+        state["afl_ts"] = new_afl_items[-1]["timestamp"]
+
+    return new_rc_items, new_afl_items
+
+
+def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志和滥用日志
+    if time.monotonic() - bot_users_time > BOT_USERS_REFRESH_INTERVAL:
+        fetch_bot_users()
+
+    params = {
+        "action": "query",
+        "format": "json",
+        "formatversion": 2,
+        "list": "allrevisions|logevents|abuselog",
+        "arvprop": "ids|timestamp|user|userid|comment|size|flags|tags",
+        "arvdir": "older",
+        "arvend": shift_timestamp(state["rev_ts"], -TIMESTAMP_OVERLAP),
+        "arvlimit": "max",
+        "leprop": "ids|title|type|user|userid|timestamp|comment|details|tags",
+        "leend": shift_timestamp(state["log_ts"], -TIMESTAMP_OVERLAP),
+        "lelimit": "max",
+        "afllimit": "max",
+        "aflprop": "ids|user|title|action|result|timestamp|revid|filter",
+        "aflend": state["afl_ts"],
+    }
+    pages = call_api_paged(params)
+
+    # allrevisions 按页面分组返回，先展开成一条条修订
+    revisions = []
+    for group in pages.get("allrevisions", []):
+        for revision in group.get("revisions", []):
+            revisions.append({
+                "revid": revision["revid"],
+                "parentid": revision.get("parentid", 0),
+                "user": revision["user"],
+                "timestamp": revision["timestamp"],
+                "comment": revision.get("comment", ""),
+                "size": revision.get("size", 0),
+                "tags": revision.get("tags", []),
+                "title": group["title"],
+                "ns": group["ns"],
+                "pageid": group.get("pageid", 0),
+            })
+
+    new_logs = pages.get("logevents", [])
+    new_afl_items = [item for item in reversed(pages.get("abuselog", []))
+                     if item["id"] > state["aflid"]]
+
+    # 只保留比上次更新的条目
+    new_revisions = [item for item in revisions if item["revid"] > state["revid"]]
+    new_logs = [item for item in new_logs if item["logid"] > state["logid"]]
+
+    # 更新进度（包括后面会被过滤掉的条目，避免每轮重复获取）
+    if new_revisions:
+        state["revid"] = max(item["revid"] for item in new_revisions)
+        state["rev_ts"] = max(item["timestamp"] for item in new_revisions)
+
+    if new_logs:
+        state["logid"] = max(item["logid"] for item in new_logs)
+        state["log_ts"] = max(item["timestamp"] for item in new_logs)
+
+    if new_afl_items:
+        state["aflid"] = new_afl_items[-1]["id"]
+        state["afl_ts"] = new_afl_items[-1]["timestamp"]
+
+    # 机器人编辑不在监视范围内（对应最近更改的 rcshow=!bot）
+    new_revisions = [item for item in new_revisions if item["user"] not in bot_users]
+    new_logs = [item for item in new_logs if item["user"] not in bot_users]
+
+    # 最近更改不显示的日志直接跳过
+    reported_logs = [item for item in new_logs
+                     if (item["type"], item["action"]) not in LOG_ACTIONS_NOT_IN_RC]
+
+    # 日志会附带产生一条内容未变的修订，这条修订由日志代表，不再单独输出
+    claimed_revids = {item["revid"] for item in reported_logs if item.get("revid")}
+
+    # 保留重定向的移动会在旧标题上自动建立重定向，最近更改里不显示，这里也跳过
+    moved_from = [
+        (item["user"], item["title"], timestamp_to_epoch(item["timestamp"]))
+        for item in reported_logs
+        if item["type"] == "move" and item["action"] == "move"
+        and not item.get("params", {}).get("suppressredirect")
+    ]
+
+    new_rc_items = []
+    for revision in new_revisions:
+        if revision["revid"] in claimed_revids:
+            continue
+
+        if "mw-new-redirect" in revision["tags"] and revision["parentid"] == 0:
+            moment = timestamp_to_epoch(revision["timestamp"])
+            if any(user == revision["user"] and title == revision["title"]
+                   and abs(moment - moved_at) <= 2
+                   for user, title, moved_at in moved_from):
+                continue
+
+        new_rc_items.append({
+            "type": "new" if revision["parentid"] == 0 else "edit",
+            "ns": revision["ns"],
+            "title": revision["title"],
+            "pageid": revision["pageid"],
+            "revid": revision["revid"],
+            "old_revid": revision["parentid"],
+            "user": revision["user"],
+            "timestamp": revision["timestamp"],
+            "comment": revision["comment"],
+            "newlen": revision["size"],
+            "oldlen": None,  # 上一版的大小要另外查询，暂时只显示当前字节数
+        })
+
+    for item in reported_logs:
+        new_rc_items.append({
+            "type": "log",
+            "ns": item["ns"],
+            "title": item["title"],
+            "pageid": item.get("pageid", 0),
+            "revid": item.get("revid", 0),
+            "old_revid": 0,
+            "user": item["user"],
+            "timestamp": item["timestamp"],
+            "comment": item.get("comment", ""),
+            "newlen": 0,
+            "oldlen": 0,
+            "logtype": item["type"],
+            "logaction": item["action"],
+            "logparams": item.get("params", {}),
+        })
+
+    # 修订和日志分别按各自顺序取回，这里统一按时间排序
+    new_rc_items.sort(key=lambda item: item["timestamp"])
+
+    return new_rc_items, new_afl_items
+
+
+state = initial_state()
+
+if source == "allrevisions":
+    fetch_bot_users()
 
 print("启动成功", end='\n\n')
 
@@ -535,38 +806,17 @@ time.sleep(interval)
 
 # 主循环
 while True:
-    query_params.update({
-        "rcend": last_rc_timestamp,
-        "aflend": last_afl_timestamp
-    })
-
-    current_data = call_api(query_params)
     loop_start_time = time.monotonic()  # 记录循环开始时间
-    # API默认返回的顺序是新的在前，旧的在后，所以需要反转
 
-    new_rc_items = []
-    for rc_item in reversed(current_data["query"]["recentchanges"]):
-        if rc_item["rcid"] > last_rcid:
-            new_rc_items.append(rc_item)
+    if source == "rc":
+        new_rc_items, new_afl_items = poll_recent_changes(state)
+    else:
+        new_rc_items, new_afl_items = poll_revisions(state)
 
-    new_afl_items = []
-    for afl_item in reversed(current_data["query"]["abuselog"]):
-        if afl_item["id"] > last_afl_id:
-            new_afl_items.append(afl_item)
-
-    is_new_rc = 0
-    is_new_afl = 0
-
-    if new_rc_items:
-        is_new_rc = 1
-        last_rc_timestamp = new_rc_items[-1]['timestamp']
-        last_rcid = new_rc_items[-1]['rcid']
+    is_new_rc = 1 if new_rc_items else 0
+    is_new_afl = 1 if new_afl_items else 0
 
     if new_afl_items:
-        is_new_afl = 1
-        last_afl_timestamp = new_afl_items[-1]['timestamp']
-        last_afl_id = new_afl_items[-1]['id']
-
         # 合并单次操作产生的多个滥用日志项
         if len(new_afl_items) > 1:
             merged_afl_items = []

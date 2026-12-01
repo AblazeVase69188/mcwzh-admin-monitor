@@ -3,6 +3,7 @@
     "username": "username@botpasswordname",
     "password": "randomstring",
     "lang": "zh",
+    "source": "rc 或 allrevisions，选填，默认为 rc",
     "interval": "整数，大于等于3",
     "sendtoast": true,
     "playsound": false,
