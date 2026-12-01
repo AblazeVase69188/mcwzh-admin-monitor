@@ -330,7 +330,7 @@ def print_rc(item):  # 打印最近更改内容
                         f"过滤器描述：{Colors.CYAN}{filter}{Colors.RESET}。\n")
     console_str += f"{Colors.YELLOW}{url}{Colors.RESET}\n"
     # 无巡查豁免权限的用户上传单个文件的多个版本时，需要此种特殊巡查方式
-    # rcid 只有监视最近更改时才拿得到，监视修订和日志时没有这个链接
+    # rcid 来自对最近更改的查询（见 poll_revisions），这条日志没进最近更改时就没有这个链接
     if type == 'log' and logtype == 'upload' and user not in special_users and 'rcid' in item:
         console_str += f"特殊巡查：{Colors.YELLOW}{WIKI_BASE_URL}?curid={item['pageid']}&action=markpatrolled&rcid={item['rcid']}{Colors.RESET}\n"
 
@@ -413,7 +413,7 @@ with open(CONFIG_FILE, "r", encoding="utf-8") as config_file:
     WARN_SOUND_FILE = config["WARN_SOUND_FILE"]
     source = config.get("source", "rc")
 
-# 监视方式：rc = 最近更改（常规）；allrevisions = 修订 + 日志（更稳，但没有字节差值和特殊巡查链接）
+# 监视方式：rc = 最近更改（常规）；allrevisions = 修订 + 日志（更稳，字节差值和特殊巡查链接借最近更改补齐）
 if source not in ("rc", "allrevisions"):
     toast_notification("配置中的监视方式无效！", "warn", False)
     print(f'{Colors.RED}配置中的监视方式（source）无效，只能是 "rc" 或 "allrevisions"！{Colors.RESET}')
@@ -674,7 +674,7 @@ def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志�
         "action": "query",
         "format": "json",
         "formatversion": 2,
-        "list": "allrevisions|logevents|abuselog",
+        "list": "allrevisions|logevents|abuselog|recentchanges",
         "arvprop": "ids|timestamp|user|userid|comment|size|flags|tags",
         "arvdir": "older",
         "arvend": shift_timestamp(state["rev_ts"], -TIMESTAMP_OVERLAP),
@@ -685,8 +685,29 @@ def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志�
         "afllimit": "max",
         "aflprop": "ids|user|title|action|result|timestamp|revid|filter",
         "aflend": state["afl_ts"],
+        # 最近更改在这里只当查询表用：补上修订的 oldlen，以及上传日志的 rcid。
+        # 不用它决定输出什么，也不拿它更新进度，所以它漏条目时只会退化成“现为N字节”，不影响输出的完整性。
+        # 只要 ids|sizes，不要 title|comment|user 这些文本，单条目体积约为纯最近更改模式的 1/2.5。
+        # 机器人编辑本来就不输出，categorize/external 之类又没有能用的 oldlen 和 revid，都可以直接排除。
+        "rcprop": "ids|sizes",
+        "rcshow": "!bot",
+        "rctype": "edit|new|log",
+        "rclimit": "max",
+        "rcend": shift_timestamp(state["rev_ts"], -TIMESTAMP_OVERLAP),
     }
     pages = call_api_paged(params)
+
+    # 把最近更改整理成两张查询表
+    # 注意：日志行也会带 revid，且 oldlen/newlen 都是 0，所以字节数只能取 edit/new 行，不能混用
+    # rcid 则相反，日志行才有用（上传日志的特殊巡查链接），所以只要带 revid 就记
+    rc_oldlen_by_revid = {}
+    rcid_by_revid = {}
+    for entry in pages.get("recentchanges", []):
+        if not entry.get("revid"):
+            continue
+        if entry["type"] in ("edit", "new"):
+            rc_oldlen_by_revid[entry["revid"]] = entry.get("oldlen")
+        rcid_by_revid[entry["revid"]] = entry["rcid"]
 
     # allrevisions 按页面分组返回，先展开成一条条修订
     revisions = []
@@ -757,6 +778,9 @@ def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志�
                    for user, title, moved_at in moved_from):
                 continue
 
+        # 新建页面在最近更改里 oldlen 就是 0，这一条不需要依赖最近更改；其余从查询表里取
+        oldlen = 0 if revision["parentid"] == 0 else rc_oldlen_by_revid.get(revision["revid"])
+
         new_rc_items.append({
             "type": "new" if revision["parentid"] == 0 else "edit",
             "ns": revision["ns"],
@@ -768,11 +792,11 @@ def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志�
             "timestamp": revision["timestamp"],
             "comment": revision["comment"],
             "newlen": revision["size"],
-            "oldlen": None,  # 上一版的大小要另外查询，暂时只显示当前字节数
+            "oldlen": oldlen,  # 最近更改漏掉这条修订时为 None，只显示当前字节数
         })
 
     for item in reported_logs:
-        new_rc_items.append({
+        log_item = {
             "type": "log",
             "ns": item["ns"],
             "title": item["title"],
@@ -787,7 +811,12 @@ def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志�
             "logtype": item["type"],
             "logaction": item["action"],
             "logparams": item.get("params", {}),
-        })
+        }
+        # 从最近更改补回 rcid，用于上传日志的特殊巡查链接；查不到就不加这个键，免得输出 rcid=None
+        rcid = rcid_by_revid.get(item.get("revid", 0))
+        if rcid:
+            log_item["rcid"] = rcid
+        new_rc_items.append(log_item)
 
     # 修订和日志分别按各自顺序取回，这里统一按时间排序
     new_rc_items.sort(key=lambda item: item["timestamp"])

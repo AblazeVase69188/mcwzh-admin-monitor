@@ -5,3 +5,5 @@ icon.ico
 icon2.ico
 sound.mp3
 warn.mp3
+__pycache__/
+tools/
