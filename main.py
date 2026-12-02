@@ -297,7 +297,15 @@ def print_rc(item):  # 打印最近更改内容
     revid = item['revid']
     user = item['user']
     timestamp = adjust_timestamp(item['timestamp'])
-    comment = adjust_comment(item['comment'])
+    # 摘要拿不到时（API 没给这个键）直接接在句尾，不再写「摘要为」，和网页上一致
+    raw_comment = item.get('comment')
+    comment_text = adjust_comment(raw_comment)
+    if raw_comment is None:
+        comment_suffix = f"{Colors.CYAN}{comment_text}{Colors.RESET}"
+        comment_tail = comment_text
+    else:
+        comment_suffix = f"，摘要为{Colors.CYAN}{comment_text}{Colors.RESET}"
+        comment_tail = f"，摘要为{comment_text}"
 
     if type == 'log':
         logtype = item['logtype']
@@ -325,15 +333,15 @@ def print_rc(item):  # 打印最近更改内容
         # 构造弹窗消息并产生弹窗
         if type == 'log':
             if logtype == 'move':
-                toast_str += f"（移动日志）{user}移动页面{title}至{target_title}，摘要为{comment}。"
+                toast_str += f"（移动日志）{user}移动页面{title}至{target_title}{comment_tail}。"
             elif logtype == 'renameuser':
-                toast_str += f"（用户更名日志）{user}重命名用户{olduser}为{newuser}，摘要为{comment}。"
+                toast_str += f"（用户更名日志）{user}重命名用户{olduser}为{newuser}{comment_tail}。"
             else:
-                toast_str += f"（{logtype_str}）{user}对{title}执行了{logaction_str}操作，摘要为{comment}。"
+                toast_str += f"（{logtype_str}）{user}对{title}执行了{logaction_str}操作{comment_tail}。"
         elif type == 'edit':
-            toast_str += f"{user}在{title}做出编辑，{length_clause(item['newlen'], item.get('oldlen'))}，摘要为{comment}。"
+            toast_str += f"{user}在{title}做出编辑，{length_clause(item['newlen'], item.get('oldlen'))}{comment_tail}。"
         elif type == 'new':
-            toast_str += f"{user}创建{title}，{length_clause(item['newlen'], item.get('oldlen'))}，摘要为{comment}。"
+            toast_str += f"{user}创建{title}，{length_clause(item['newlen'], item.get('oldlen'))}{comment_tail}。"
         if 'id' in item:
             toast_str += f"\n此操作触发了过滤器：{filter}。"
 
@@ -347,34 +355,34 @@ def print_rc(item):  # 打印最近更改内容
                             f"{Colors.CYAN}{timestamp}{Colors.RESET}，"
                             f"{console_user_str}"
                             f"移动页面{Colors.BLUE}{title}{Colors.RESET}"
-                            f"至{Colors.BLUE}{target_title}{Colors.RESET}，"
-                            f"摘要为{Colors.CYAN}{comment}{Colors.RESET}。\n")
+                            f"至{Colors.BLUE}{target_title}{Colors.RESET}"
+                            f"{comment_suffix}。\n")
         elif logtype == 'renameuser':
             console_str += (f"{Colors.MAGENTA}（用户更名日志）{Colors.RESET}"
                             f"{Colors.CYAN}{timestamp}{Colors.RESET}，"
                             f"{console_user_str}"
                             f"重命名用户{Colors.BLUE}{olduser}{Colors.RESET}"
-                            f"为{Colors.BLUE}{newuser}{Colors.RESET}，"
-                            f"摘要为{Colors.CYAN}{comment}{Colors.RESET}。\n")
+                            f"为{Colors.BLUE}{newuser}{Colors.RESET}"
+                            f"{comment_suffix}。\n")
         else:
             console_str += (f"（{Colors.MAGENTA}{logtype_str}{Colors.RESET}）"
                             f"{Colors.CYAN}{timestamp}{Colors.RESET}，"
                             f"{console_user_str}"
                             f"对{Colors.BLUE}{title}{Colors.RESET}"
-                            f"执行了{Colors.MAGENTA}{logaction_str}{Colors.RESET}操作，"
-                            f"摘要为{Colors.CYAN}{comment}{Colors.RESET}。\n")
+                            f"执行了{Colors.MAGENTA}{logaction_str}{Colors.RESET}操作"
+                            f"{comment_suffix}。\n")
     elif type == 'edit':
         console_str += (f"{Colors.CYAN}{timestamp}{Colors.RESET}，"
                         f"{console_user_str}"
                         f"在{Colors.BLUE}{title}{Colors.RESET}做出编辑，"
-                        f"{length_clause(item['newlen'], item.get('oldlen'), colored=True)}，"
-                        f"摘要为{Colors.CYAN}{comment}{Colors.RESET}。\n")
+                        f"{length_clause(item['newlen'], item.get('oldlen'), colored=True)}"
+                        f"{comment_suffix}。\n")
     elif type == 'new':
         console_str += (f"{Colors.CYAN}{timestamp}{Colors.RESET}，"
                         f"{console_user_str}"
                         f"创建{Colors.BLUE}{title}{Colors.RESET}，"
-                        f"{length_clause(item['newlen'], item.get('oldlen'), colored=True)}，"
-                        f"摘要为{Colors.CYAN}{comment}{Colors.RESET}。\n")
+                        f"{length_clause(item['newlen'], item.get('oldlen'), colored=True)}"
+                        f"{comment_suffix}。\n")
     if 'id' in item:
         console_str += (f"此操作触发了过滤器。"
                         f"采取的行动：{Colors.MAGENTA}{result_str}{Colors.RESET}；"
@@ -424,7 +432,9 @@ def adjust_timestamp(timestamp_str):  # 移除日期部分、调整时间戳至U
     return f"{hour:02d}{time_part[2:]}"
 
 
-def adjust_comment(comment):  # 摘要为空时输出（空）
+def adjust_comment(comment):  # 摘要为空时输出（空）；拿不到时输出（编辑摘要已移除）
+    if comment is None:
+        return f"（编辑摘要已移除）"
     return f"（空）" if comment == "" else comment
 
 
@@ -569,13 +579,16 @@ else:
 # ==================== 数据源 ====================
 
 # 这几种日志不会进入最近更改，监视修订和日志时直接跳过
-# create 日志对应的新建页面由修订本身表示，newusers/autocreate 是自动创建的账号
 LOG_ACTIONS_NOT_IN_RC = {
     ("patrol", "patrol"),
     ("patrol", "autopatrol"),
     ("create", "create"),
     ("thanks", "thank"),
     ("newusers", "autocreate"),
+    ("interwiki", "iw_add"),
+    ("interwiki", "iw_edit"),
+    ("interwiki", "iw_delete"),
+    ("timedmediahandler", "resettranscode"),
 }
 
 # 按时间戳取数据时向前回退的秒数：时间戳只精确到秒，回退一点可以避免同秒的条目被漏掉
@@ -769,14 +782,18 @@ def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志�
     # 把最近更改整理成两张查询表
     # 注意：日志行也会带 revid，且 oldlen/newlen 都是 0，所以字节数只能取 edit/new 行，不能混用
     # rcid 则相反，日志行才有用（上传日志的特殊巡查链接），所以只要带 revid 就记
+    # pageid 也要从最近更改取：logevents 的 log_page 在目标页被删除后会归零，
+    # 页面删了又建时还会和 rc_cur_id 分叉，特殊巡查链接会拼出 curid=0 或指到别的页面
     rc_oldlen_by_revid = {}
     rcid_by_revid = {}
+    rc_pageid_by_revid = {}
     for entry in pages.get("recentchanges", []):
         if not entry.get("revid"):
             continue
         if entry["type"] in ("edit", "new"):
             rc_oldlen_by_revid[entry["revid"]] = entry.get("oldlen")
         rcid_by_revid[entry["revid"]] = entry["rcid"]
+        rc_pageid_by_revid[entry["revid"]] = entry.get("pageid", 0)
 
     # allrevisions 按页面分组返回，先展开成一条条修订
     revisions = []
@@ -787,7 +804,7 @@ def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志�
                 "parentid": revision.get("parentid", 0),
                 "user": revision["user"],
                 "timestamp": revision["timestamp"],
-                "comment": revision.get("comment", ""),
+                "comment": revision.get("comment"),
                 "size": revision.get("size", 0),
                 "title": group["title"],
                 "ns": group["ns"],
@@ -893,12 +910,14 @@ def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志�
             "type": "log",
             "ns": item["ns"],
             "title": item["title"],
-            "pageid": item.get("pageid", 0),
+            # 优先用最近更改那一行的 pageid（rc_cur_id）；logevents 的 log_page 可能为 0，
+            # 也可能因为页面删了又建而和 rc_cur_id 对不上
+            "pageid": rc_pageid_by_revid.get(item.get("revid", 0)) or item.get("pageid", 0),
             "revid": item.get("revid", 0),
             "old_revid": 0,
             "user": item["user"],
             "timestamp": item["timestamp"],
-            "comment": item.get("comment", ""),
+            "comment": item.get("comment"),
             "newlen": 0,
             "oldlen": 0,
             "logtype": item["type"],
