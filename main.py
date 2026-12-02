@@ -865,11 +865,13 @@ def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志�
     # 日志会附带产生一条内容未变的修订，这条修订由日志代表，不再单独输出
     claimed_revids = {item["revid"] for item in reported_logs if item.get("revid")}
 
-    # 保留重定向的移动（含覆盖重定向）会在旧标题上自动建立一条重定向。
-    # 这条重定向的 revid 紧跟在移动产生的空修订之后，实测 263 例无一例外；
-    # 而 mw-new-redirect 标签并不可靠（2026 年 11 月有 80 条移动重定向没有这个标签），所以不能用标签判。
-    # 只靠 revid 相邻会误伤「抑制了重定向、随后又在该标题新建页面」的情况（11 月有 4 例），
-    # 因此必须同时校验旧标题和用户。
+    # 保留重定向的移动（含覆盖重定向）会在旧标题上自动建立一条重定向，
+    # 它的 revid 紧跟在移动产生的空修订之后（90 天 429 例无一例外，另有 144 例重定向页事后被删、已无修订）。
+    # 不能用 mw-new-redirect 标签判：这批 429 例里有 78 例没有标签。
+    # 也不能拿标题判：allrevisions 报的是页面当前标题，重定向页之后自己再被移动时，
+    # 这里就和旧标题对不上了，会被误输出成新建页面（90 天 31 例）。
+    # 「抑制了重定向、随后又在该标题新建页面」的情况全部 suppressredirect=true，上面已经排除；
+    # 未抑制移动的 revid+1 只会是这条重定向，所以校验页面创建和用户就够了。
     redirect_after_move = {}
     for item in reported_logs:
         if item["type"] != "move" or item["action"] not in ("move", "move_redir"):
@@ -885,7 +887,7 @@ def poll_revisions(state):  # 修订 + 日志方式：取新的修订、日志�
 
         moved = redirect_after_move.get(revision["revid"])
         if (moved is not None and revision["parentid"] == 0
-                and revision["title"] == moved["title"] and revision["user"] == moved["user"]):
+                and revision["user"] == moved["user"]):
             continue
 
         # 新建页面在最近更改里 oldlen 就是 0，这一条不需要依赖最近更改；其余从查询表里取
