@@ -594,6 +594,11 @@ LOG_ACTIONS_NOT_IN_RC = {
 # 按时间戳取数据时向前回退的秒数：时间戳只精确到秒，回退一点可以避免同秒的条目被漏掉
 TIMESTAMP_OVERLAP = 1
 
+# 上传日志 / 用户创建日志和对应滥用日志之间允许的最大时间差（秒）。
+# 滥用日志在操作开始时写入、日志在操作结束时写入，90 天 257 对实测只有 0 秒和 1 秒两种。
+# 时间戳只精确到秒，写入慢到 1.2 秒时会显示成 2 秒，真遇到再把这个数调大。
+LOG_MERGE_WINDOW = 1
+
 # 机器人名单的刷新间隔（秒）
 BOT_USERS_REFRESH_INTERVAL = 1800
 
@@ -621,6 +626,99 @@ def hidden_item(item, logtype=None, logaction=None):  # 把字段不全的条目
         "logaction": logaction,
         "suppressed": bool(item.get("suppressed")),  # 真 = 监督删除，假 = 管理员普通删除
     }
+
+
+def log_merge_key(item):  # 日志行的键：上传看文件名和上传者，建号看账号名
+    if item.get("logtype") == "upload" and item.get("title") and item.get("user"):
+        return "upload", item["title"], item["user"]
+    if (item.get("logtype") == "newusers" and item.get("logaction") == "create"
+            and item.get("title")):
+        return "newusers", item["title"]
+    return None
+
+
+def abuse_merge_key(item):  # 滥用日志的键，要和 log_merge_key 对得上
+    if item.get("action") == "upload" and item.get("title") and item.get("user"):
+        return "upload", item["title"], item["user"]
+    if item.get("action") == "createaccount" and item.get("user"):
+        return "newusers", "User:" + item["user"]
+    return None
+
+
+def find_log_for(afl_item, log_rows):  # 在日志行里找这条滥用日志对应的那一条
+    """上传和建号的滥用日志没有 revid，只能靠时间反查。
+
+    滥用日志写在操作开始时、日志写在操作结束时，所以日志只会出现在同一秒或下一秒
+    （90 天 257 对里只有 0 秒和 1 秒两种）。有多个候选说明同一文件在这一秒里出现了
+    多条日志，分不清是哪一条，宁可分开输出也不猜。
+    """
+    moment = datetime.strptime(afl_item["timestamp"], "%Y-%m-%dT%H:%M:%SZ")
+    hits = []
+    for row in log_rows:
+        gap = (datetime.strptime(row["timestamp"], "%Y-%m-%dT%H:%M:%SZ") - moment).total_seconds()
+        if 0 <= gap <= LOG_MERGE_WINDOW:
+            hits.append(row)
+    return hits[0] if len(hits) == 1 else None
+
+
+def merge_abuse_log(rc_items, afl_items):  # 把滥用日志并进对应的最近更改项
+    """返回合并后按时间排序的列表。
+
+    对应关系有三种来源：
+      revid 相等 —— 同一次编辑，硬关联；
+      上传日志 / 用户创建日志 —— 这两种操作不产生修订、滥用日志里永远没有 revid，
+          只能按「同键 + 结果为空或标签 + 时间相同或晚 1 秒」反查；
+      其余 —— 对不上，单独输出。
+
+    被拦下的操作（disallow、block、warn）不会留下日志，不应该合并：warn 是「暂停本次
+    请求、弹警告等用户确认」，用户确认后发的是新请求，那一次的结果才是空或标签。
+    """
+    items = [dict(item) for item in rc_items]  # 不改调用方的数据
+    by_revid = {}
+    by_log_key = {}
+    for item in items:
+        if item.get("revid"):
+            by_revid.setdefault(item["revid"], item)
+        key = log_merge_key(item)
+        if key is not None:
+            by_log_key.setdefault(key, []).append(item)
+
+    claimed = {}
+    leftovers = []
+    for afl_item in afl_items:
+        target = None
+        if afl_item.get("revid"):
+            target = by_revid.get(afl_item["revid"])
+        elif afl_item.get("result") in ("", "tag"):  # 只有这两种代表这次操作真的写下去了
+            key = abuse_merge_key(afl_item)
+            if key is not None:
+                target = find_log_for(afl_item, by_log_key.get(key, []))
+        if target is None:
+            leftovers.append(afl_item)
+        else:
+            claimed.setdefault(id(target), []).append(afl_item)
+
+    for item in items:
+        hits = claimed.get(id(item))
+        if not hits:
+            continue
+        # 只取过滤器信息，标题和时间戳保留最近更改的（滥用日志的 title 在 createaccount
+        # 时是 Special:UserLogin，timestamp 是过滤器命中的时间）
+        item["id"] = hits[0]["id"]
+        item["filter"] = "、".join(hit["filter"] for hit in hits)
+        results = [hit["result"] for hit in hits]
+        for result in AF_RESULT_ORDER_MAP:
+            if result in results:
+                item["result"] = result
+                break
+        else:
+            item["result"] = results[0]
+        if "filter_id" in hits[0]:
+            item["filter_id"] = hits[0]["filter_id"]
+
+    merged = items + leftovers
+    merged.sort(key=lambda entry: entry["timestamp"])
+    return merged
 
 
 def call_api_paged(params):  # 按 continue 分页取全，返回 {列表名: [条目]}
@@ -1006,67 +1104,7 @@ while True:
             print_afl(afl_item)
 
     elif is_new_rc == 1 and is_new_afl == 1:  # 同时存在最近更改和滥用日志
-        merged = []
-
-        for rc_item in new_rc_items:
-            merged.append(rc_item)
-        for afl_item in new_afl_items:
-            merged.append(afl_item)
-
-        # 按时间戳排序，确保最终输出按时间顺序显示
-        merged.sort(key=lambda x: x['timestamp'])
-
-        i = 0
-        while i < len(merged):  # 合并有对应最近更改的滥用日志至对应的最近更改项
-            item = merged[i]
-            merge_target_index = -1
-            
-            # 如果是滥用日志项，向前搜索对应的最近更改项
-            if 'type' not in item:
-                # 如果有revid（表示有对应的最近更改）
-                if 'revid' in item:
-                    for j in range(i - 1, -1, -1):
-                        # revid一致
-                        if (merged[j].get('type') is not None 
-                            and merged[j].get('revid') == item['revid']):
-                            merge_target_index = j
-                            break
-                
-                # 对createaccount操作的特判
-                elif item.get('action') == 'createaccount':
-                    for j in range(i - 1, -1, -1):
-                        # 为用户创建日志、用户名一致
-                        if (merged[j].get('logtype') == "newusers"
-                                and merged[j]['user'] == item['user']
-                                # and merged[j]['timestamp'] == item['timestamp']
-                                ):
-                            merge_target_index = j
-                            break
-                
-                # 对upload和stashupload操作的特判
-                elif item.get('action') in ['upload', 'stashupload']:
-                    for j in range(i - 1, -1, -1):
-                        # 为上传日志、文件名一致、用户名一致
-                        if (merged[j].get('logtype') == "upload"
-                                and merged[j]['title'] == item['title']
-                                and merged[j]['user'] == item['user']
-                                # and merged[j]['timestamp'] == item['timestamp']
-                                ):
-                            merge_target_index = j
-                            break
-                
-                # 对滥用过滤器操作的特判（placeholder，必要性不大）
-                elif item.get('user') == '滥用过滤器':
-                    pass
-
-            if merge_target_index != -1:
-                merged[merge_target_index] = {**merged[merge_target_index], **item}
-                # 移除已被合并的滥用日志项
-                merged.pop(i)
-            else:
-                i += 1
-
-        for merged_item in merged:  # 最终输出
+        for merged_item in merge_abuse_log(new_rc_items, new_afl_items):  # 最终输出
             if 'type' in merged_item:
                 print_rc(merged_item)
             else:
