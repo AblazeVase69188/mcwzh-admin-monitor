@@ -43,10 +43,11 @@ The program automatically gets new content in RecentChanges and AbuseLogs of the
 程序需要同目录存在`Autopatrolled_user.json`，作为有巡查豁免权限用户的列表。若不存在，只会在后台输出提示，然后所有用户均视为无巡查豁免权限。
 
 ## 注意事项
-* 在中文Minecraft Wiki，只有巡查员及以上用户才能查询滥用日志。无此权限的用户请改为使用[mcwzh-rc-monitor](https://github.com/AblazeVase69188/mcwzh-rc-monitor)。
+* 在中文Minecraft Wiki，只有协管员及以上用户才能查询滥用日志。
 * 建议API请求间隔不小于3秒，不大于60秒。
 * 单次请求的最大数据量视账号是否有`apihighlimits`权限而定，如果有则为5000条，没有则为500条。
-* 受MediaWiki限制，编辑操作和其触发的滥用日志的时间戳并不总是相同，因此滥用日志和最近更改的合并功能可能无法运作。
+* 受MediaWiki限制，编辑操作和其触发的滥用日志的时间戳并不总是相同，因此滥用日志和最近更改的合并功能有可能不会生效。
+* 受MediaWiki限制，编辑会先写入`allrevisions`再写入`recentchanges`，中间相差300-400ms，因此使用`allrevisions`模式时可能无法请求到这一批的全部最近更改，导致部分条目上字节数变化和特殊巡查链接功能失效。
 * 程序仅在Windows 11上可用（其实只是我没在Windows 10上面测试过而已）。
 
 ## 授权协议
